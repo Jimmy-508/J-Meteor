@@ -340,7 +340,20 @@
 (function(){
 "use strict";
 var errBox=document.getElementById('err');
-window.addEventListener('error',function(e){errBox.style.display='block';errBox.textContent='錯誤：'+e.message;});
+function showError(msg){errBox.style.display='block';errBox.textContent='錯誤：'+msg;}
+window.addEventListener('error',function(e){
+  /* A script from an opaque/cross origin (e.g. three.js inlined as a
+     data: URI in the GitHub single-file build) reports only the masked
+     "Script error." with no file or line. That banner is undiagnosable
+     and fires for recoverable WebGL context events inside three.js
+     while the scene keeps running, so log it instead of alarming the
+     player. Real same-origin errors still show, with their line. */
+  if(!e.filename&&(!e.message||e.message==='Script error.')){
+    if(window.console&&console.warn)console.warn('masked cross-origin script error ignored');
+    return;
+  }
+  showError(e.message+(e.lineno?'（第 '+e.lineno+' 行）':''));
+});
 var REDUCED=window.matchMedia&&window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
 function lerp(a,b,t){return a+(b-a)*t;}
@@ -389,6 +402,17 @@ renderer.outputColorSpace=THREE.SRGBColorSpace;
 renderer.toneMapping=THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure=1.15;
 container.appendChild(renderer.domElement);
+/* iOS may drop the WebGL context under memory pressure; three.js already
+   preventDefaults so the context can restore. Show a calm recovering
+   notice for that window and clear it on restore, instead of letting it
+   surface as an opaque script error. */
+renderer.domElement.addEventListener('webglcontextlost',function(e){
+  e.preventDefault();
+  errBox.style.display='block';errBox.textContent='畫面暫停，正在恢復…';
+});
+renderer.domElement.addEventListener('webglcontextrestored',function(){
+  errBox.style.display='none';errBox.textContent='';
+});
 
 var scene=new THREE.Scene();
 scene.background=new THREE.Color(0x01030a);
@@ -5787,7 +5811,7 @@ function animate(){
     updateLabels();
     renderer.render(scene,camera);
   }catch(e){
-    errBox.style.display='block';errBox.textContent='錯誤：'+e.message;
+    showError(e.message);
   }
 }
 
