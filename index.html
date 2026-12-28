@@ -2635,9 +2635,73 @@ function applyCraterGrow(c,grow){
       ep.array[v.i*3+2]=earthBasePos[v.i*3+2]/R*rr2;
     });
     ep.needsUpdate=true;
-    earthMesh.geometry.computeVertexNormals();
+    updateEarthNormalsAround(c.earthVerts);
   }
   if(c.rocks)c.rocks.visible=grow>0.35;
+}
+/* ===== 地球法線鄰接表（效能） =====
+   applyCraterGrow 原本每步都對整顆地球（約 49k 三角）跑
+   computeVertexNormals；改成只重算受影響頂點及其一環鄰居。
+   數學與全量重算逐值相同：未受影響頂點的相鄰面沒有變動，
+   法線本來就不會變。鄰接表在飛行中分幀建好（約 7 幀），
+   建好前自動退回全量重算，正確性不依賴它。 */
+var earthAdj=null,earthAdjFaces=null,earthAdjBuilt=false,earthAdjCursor=0;
+function buildEarthAdjacencyChunk(){
+  if(earthAdjBuilt||!earthMesh)return;
+  var geo=earthMesh.geometry,idx=geo.getIndex();
+  if(!idx){earthAdjBuilt=true;return;}
+  if(!earthAdj){
+    earthAdj=[];earthAdjFaces=[];earthAdjCursor=0;
+    for(var i=0;i<geo.attributes.position.count;i++)earthAdj.push([]);
+  }
+  var end=Math.min(idx.count,earthAdjCursor+24000);
+  for(var f=earthAdjCursor;f<end;f+=3){
+    var a=idx.getX(f),b=idx.getX(f+1),c=idx.getX(f+2);
+    var fi=earthAdjFaces.length/3;
+    earthAdjFaces.push(a,b,c);
+    earthAdj[a].push(fi);earthAdj[b].push(fi);earthAdj[c].push(fi);
+  }
+  earthAdjCursor=end;
+  if(end>=idx.count)earthAdjBuilt=true;
+}
+function updateEarthNormalsAround(list){
+  var geo=earthMesh.geometry;
+  if(!earthAdjBuilt){geo.computeVertexNormals();return;}
+  var posA=geo.attributes.position,norA=geo.attributes.normal;
+  var aff={},faces={},i,f,k;
+  for(i=0;i<list.length;i++){
+    var v=list[i].i,fl=earthAdj[v];
+    aff[v]=1;
+    for(f=0;f<fl.length;f++)faces[fl[f]]=1;
+  }
+  for(k in faces){
+    var fi=+k;
+    aff[earthAdjFaces[fi*3]]=1;
+    aff[earthAdjFaces[fi*3+1]]=1;
+    aff[earthAdjFaces[fi*3+2]]=1;
+  }
+  for(k in aff){
+    norA.array[k*3]=0;norA.array[k*3+1]=0;norA.array[k*3+2]=0;
+  }
+  for(k in faces){
+    var fj=+k,
+      a=earthAdjFaces[fj*3],b=earthAdjFaces[fj*3+1],c=earthAdjFaces[fj*3+2];
+    var ax=posA.array[a*3],ay=posA.array[a*3+1],az=posA.array[a*3+2],
+        bx=posA.array[b*3],by=posA.array[b*3+1],bz=posA.array[b*3+2],
+        cx=posA.array[c*3],cy=posA.array[c*3+1],cz=posA.array[c*3+2],
+        cbx=(cy-by)*(az-bz)-(cz-bz)*(ay-by),
+        cby=(cz-bz)*(ax-bx)-(cx-bx)*(az-bz),
+        cbz=(cx-bx)*(ay-by)-(cy-by)*(ax-bx);
+    norA.array[a*3]+=cbx;norA.array[a*3+1]+=cby;norA.array[a*3+2]+=cbz;
+    norA.array[b*3]+=cbx;norA.array[b*3+1]+=cby;norA.array[b*3+2]+=cbz;
+    norA.array[c*3]+=cbx;norA.array[c*3+1]+=cby;norA.array[c*3+2]+=cbz;
+  }
+  for(k in aff){
+    var nx=norA.array[k*3],ny=norA.array[k*3+1],nz=norA.array[k*3+2],
+        il=1/Math.sqrt(nx*nx+ny*ny+nz*nz)||0;
+    norA.array[k*3]=nx*il;norA.array[k*3+1]=ny*il;norA.array[k*3+2]=nz*il;
+  }
+  norA.needsUpdate=true;
 }
 function resetEarthSurface(){
   if(!earthMesh||!earthBasePos)return;
@@ -2647,17 +2711,17 @@ function resetEarthSurface(){
   earthHeight.fill(0);
   earthMesh.geometry.computeVertexNormals();
 }
-function addCrater(localDir,sizeIdx,ocean,scaleMul,kind){
-  scaleMul=scaleMul||1;kind=kind||'main';
+function addCrater(localDir,sizeIdx,ocean,scaleMul,kind,pre){
+  scaleMul=scaleMul||1;kind=kind||'main';pre=pre||null;
   var rad=[0.17,0.27,0.39,0.56][sizeIdx]*(ocean?0.92:1)*scaleMul;
   var n=localDir.clone().normalize();
   /* 真挖掘：主坑把地球頂點一起下挖（深度約坑半徑 1/5，電影
      尺度），坑盤貼在挖好的剖面上方 0.0035；碎片小坑只隆緣。 */
-  var hBase=0.0035+0.0002*(craterSeq++%5);
+  var hBase=pre?pre.hBase:0.0035+0.0002*(craterSeq++%5);
   var depth=kind==='frag'?0:Math.min(0.115,rad*(ocean?0.17:0.21));
   var rimH2=kind==='frag'?rad*0.10:depth*0.62;
-  var seed=Math.random()*40;
-  var rot=Math.random()*Math.PI*2;
+  var seed=pre?pre.seed:Math.random()*40;
+  var rot=pre?pre.rot:Math.random()*Math.PI*2;
   var tangent=new THREE.Vector3(0,1,0);
   if(Math.abs(n.y)>0.9)tangent.set(1,0,0);
   var tx=new THREE.Vector3().crossVectors(tangent,n).normalize();
@@ -2701,7 +2765,7 @@ function addCrater(localDir,sizeIdx,ocean,scaleMul,kind){
     transparent:true,depthWrite:false,side:THREE.DoubleSide,
     polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
   var mesh=new THREE.Mesh(
-    craterDisc(n,rad,depth,rimH2,rot,seed,hBase),
+    pre&&pre.disc?pre.disc:craterDisc(n,rad,depth,rimH2,rot,seed,hBase),
     craterMat);
   /* 雲層（renderOrder 2-4）之下，坑會被雲遮；熔光緊貼其上 */
   mesh.renderOrder=1;mesh.frustumCulled=false;
@@ -2759,7 +2823,8 @@ function addCrater(localDir,sizeIdx,ocean,scaleMul,kind){
     ocean:ocean,kind:kind,lava0:lava0,glow0:glow0,
     depth:depth,rimH:rimH2,baseH:hBase,grow:kind==='frag'?1:0,growStep:-1,
     earthVerts:kind==='frag'?null:
-      craterEarthVerts(n,rad,depth,rimH2,rot,seed)};
+      (pre&&pre.verts?pre.verts:
+        craterEarthVerts(n,rad,depth,rimH2,rot,seed))};
   craters.push(craterObj);
   if(kind!=='frag')applyCraterGrow(craterObj,0.06);
   /* fragment craters are numerous: cap their meshes (oldest first)
@@ -2880,6 +2945,18 @@ var smoke=makeParticles(2800,THREE.NormalBlending);
    a sticker halo); only genuinely airborne bursts — atmosphere
    entry, cloud pierce, airburst — use a flat soft-edged ring. */
 var effects=[];
+/* 撞擊幀錯峰佇列：建立成本高、但視覺稍晚才成形的工作（煙柱、
+   海床），不在撞擊幀同步建立，排到原定時刻執行；執行時把年齡
+   預設回原時序，視覺與原本逐幀一致 */
+var deferredFX=[];
+function deferFX(delay,fn){deferredFX.push({at:elapsed+delay,fn:fn});}
+function runDeferredFX(){
+  for(var i=deferredFX.length-1;i>=0;i--){
+    if(elapsed>=deferredFX[i].at){
+      var f=deferredFX[i].fn;deferredFX.splice(i,1);f();
+    }
+  }
+}
 var shockGeo=new THREE.SphereGeometry(R*1.018,72,48);
 function shockRing(point,normal,maxR,color,delay,dur,width,dust){
   width=width||0.045;
@@ -3130,6 +3207,73 @@ function updateEffects(dt){
       e.mesh.material.opacity=0.95*Math.pow(1-k,1.6);
     }
   }
+}
+
+/* ================= 撞擊預熱（飛行中分段付清撞擊成本） =================
+   1) 假特效：飛行前段在地球內部（任何角度都被本體遮住）各建
+      一個撞擊特效，讓 shader program 提前編譯、幾何提前上傳，
+      撞擊幀不再付首次編譯；假特效 dur 極短，下一幀自動回收。
+   2) 隕石坑預算：撞擊點發射時已定（flight.P），飛行後段先把
+      坑盤幾何與挖掘頂點表算好；撞擊時驗證方向／海陸／尺寸，
+      不符就丟棄重算，正確性不依賴預測。
+   3) 法線鄰接表在飛行中分幀建立（見 buildEarthAdjacencyChunk）。 */
+var warmDomeMesh=null,warmCraterObj=null,pendingCrater=null;
+function cleanupWarmDummies(){
+  if(warmCraterObj){
+    var ix=craters.indexOf(warmCraterObj);
+    if(ix>=0)craters.splice(ix,1);
+    disposeCrater(warmCraterObj);warmCraterObj=null;
+  }
+}
+function warmDummyFX(){
+  if(!flight)return;
+  var dirP=flight.P.clone().sub(CENTER).normalize();
+  /* 地心內側 0.55R：所有假特效的任何部位都越不過本體輪廓 */
+  var A=CENTER.clone().addScaledVector(dirP,-R*0.55);
+  var nA=dirP.clone().multiplyScalar(-1);
+  fireball(A,nA,0.55,false,false);effects[effects.length-1].dur=0.12;
+  shockDome(A,nA,0.35);effects[effects.length-1].dur=0.12;
+  warmDomeMesh=effects[effects.length-1].mesh;
+  ejectaCurtain(A,nA,0.55,false);effects[effects.length-1].dur=0.12;
+  plumeColumn(A,nA,0.55,false);effects[effects.length-1].dur=0.12;
+  shockRing(A,nA,1.0,0xffa040,0,1.0,0.05);effects[effects.length-1].dur=0.12;
+  var Aair=CENTER.clone().addScaledVector(dirP,-R*1.25);
+  shockRing(Aair,nA,1.0,0x9fd4ff,0,1.0,0.03);effects[effects.length-1].dur=0.12;
+  flashSprite(A,1.2,0xffd9a0,0.5);effects[effects.length-1].dur=0.12;
+  /* 坑材質 program：用碎片坑（不挖地球）在撞擊點背面建一次，
+     下一幀由 cleanupWarmDummies 拆掉 */
+  earthGroup.updateMatrixWorld(true);
+  var ldA=flight.P.clone().sub(CENTER).multiplyScalar(-1)
+    .applyQuaternion(earthGroup.getWorldQuaternion(_q).invert()).normalize();
+  addCrater(ldA,3,false,1,'frag');
+  warmCraterObj=craters[craters.length-1];
+}
+function buildPendingCrater(){
+  if(!flight||flight.airburst)return;
+  var dirW=flight.P.clone().sub(CENTER).normalize();
+  earthGroup.updateMatrixWorld(true);
+  var ld=dirW.applyQuaternion(
+    earthGroup.getWorldQuaternion(_q).invert()).normalize();
+  var ll=latLonFromDir(ld),ocean=isOcean(ll.lat,ll.lon);
+  var rad=[0.17,0.27,0.39,0.56][sizeIdx]*(ocean?0.92:1);
+  var depth=Math.min(0.115,rad*(ocean?0.17:0.21));
+  var rimH=depth*0.62;
+  var seed=Math.random()*40,rot=Math.random()*Math.PI*2;
+  var hBase=0.0035+0.0002*(craterSeq++%5);
+  if(pendingCrater)pendingCrater.disc.dispose();
+  pendingCrater={dir:ld,ocean:ocean,sizeIdx:sizeIdx,seed:seed,rot:rot,
+    hBase:hBase,
+    disc:craterDisc(ld,rad,depth,rimH,rot,seed,hBase),
+    verts:craterEarthVerts(ld,rad,depth,rimH,rot,seed)};
+}
+function takePendingCrater(localDir,ocean){
+  var pre=pendingCrater;pendingCrater=null;
+  if(!pre)return null;
+  if(pre.ocean!==ocean||pre.sizeIdx!==sizeIdx
+    ||pre.dir.angleTo(localDir)>0.01){
+    pre.disc.dispose();return null;
+  }
+  return pre;
 }
 
 /* ================= meteor ================= */
@@ -3993,6 +4137,8 @@ function launch(){
   left-=SIZES[sizeIdx].cost;renderHUD();renderSizeSeg();
   panelHide();inspectBarHide();
   hideWaves();
+  if(pendingCrater){pendingCrater.disc.dispose();pendingCrater=null;}
+  deferredFX.length=0;cleanupWarmDummies();
   document.body.classList.remove('inspect');
   document.body.classList.add('cine');
   document.body.classList.add('deep');
@@ -4041,6 +4187,16 @@ function stepFlight(dt){
   k=clamp(f.t/f.dur,0,1);
   var u=Math.pow(k,1.13);
   f.u=u;
+  /* 撞擊預熱排程：前段編譯假特效、中段分幀建法線鄰接表、
+     後段預算隕石坑（詳見 warmDummyFX / buildPendingCrater） */
+  cleanupWarmDummies();
+  if(f.warmStage===undefined)f.warmStage=0;
+  if(f.warmStage===0&&k>0.30){f.warmStage=1;warmDummyFX();}
+  else if(f.warmStage===1&&k>0.55)f.warmStage=2;
+  else if(f.warmStage===2&&k>0.78&&!f.airburst){
+    f.warmStage=3;buildPendingCrater();
+  }
+  if(f.warmStage>=1)buildEarthAdjacencyChunk();
   bezier(f,u,f.pos);
   bezierDir(f,u,f.velDir);
   if(dt>0)f.speed=clamp(f.pos.distanceTo(f.prevPos)/dt,0.4,3.2);
@@ -4164,6 +4320,7 @@ function stepFlight(dt){
 
 /* ================= impact ================= */
 function impact(point){
+  cleanupWarmDummies();
   var normal=point.clone().sub(CENTER).normalize();
   earthGroup.updateMatrixWorld(true);
   var localDir=point.clone().sub(CENTER).applyQuaternion(
@@ -4194,7 +4351,10 @@ function impact(point){
   shockDome(point,normal,scaleF);
   if(!rep.airburst){
     ejectaCurtain(point,normal,scaleF,rep.ocean);
-    plumeColumn(point,normal,scaleF,rep.ocean);
+    /* 煙柱淡入要約 0.5 秒才成形：建立延後 0.15 秒，年齡預設
+       回原時序，視覺逐幀一致，只把建立成本移出撞擊幀 */
+    deferFX(0.15,function(){plumeColumn(point,normal,scaleF,rep.ocean);
+      effects[effects.length-1].t=0.15;});
   }
   shockRing(point,normal,2.0*scaleF,0xffa040,0,1.25,0.075);
   shockRing(point,normal,3.0*scaleF,0x9fd4ff,0.16,1.8,0.042);
@@ -4221,7 +4381,8 @@ function impact(point){
   waveClock.t=0;waveClock.active=true;waveClock.tsunami=rep.tsunamiH>0;
 
   if(!rep.airburst){
-    addCrater(localDir,sizeIdx,rep.ocean,1,'main');
+    addCrater(localDir,sizeIdx,rep.ocean,1,'main',
+      takePendingCrater(localDir,rep.ocean));
     /* 撞擊把雲層整片掀開，坑才不會被雲蓋住消失 */
     punchCloudHole(localDir,[0.26,0.38,0.52,0.72][sizeIdx]);
   }
@@ -4241,14 +4402,19 @@ function impact(point){
   }
   var n=Math.floor((rep.airburst?760:1280)*scaleF);
   var cols=[[0xfff3cf,0xff7a26],[0xffd9a0,0xd84e12],[0xffa040,0x6e2408],[0xffffff,0xffb347]];
+  /* 粒子生成共用暫存向量：spawn 只讀分量寫進預分配緩衝、不保留
+     參考，故可全迴圈共用兩個向量 — 逐顆 clone 的分配全數消除；
+     每輪 Math.random() 呼叫順序與原本逐一相同，分布不變 */
+  var _sd=new THREE.Vector3(),_sp=new THREE.Vector3();
   for(var i=0;i<n;i++){
     var a=Math.random()*Math.PI*2,spread=Math.random();
-    var dir=normal.clone().multiplyScalar(rep.airburst?0.25+Math.random()*0.7:0.6+Math.random()*1.0)
+    _sd.copy(normal).multiplyScalar(rep.airburst?0.25+Math.random()*0.7:0.6+Math.random()*1.0)
       .addScaledVector(tangent,Math.cos(a)*spread*(rep.airburst?1.15:0.85))
       .addScaledVector(bitan,Math.sin(a)*spread*(rep.airburst?1.15:0.85)).normalize();
     var sp=(0.75+Math.random()*2.1)*scaleF;
     var cc=cols[(Math.random()*cols.length)|0];
-    fire.spawn(point.clone().addScaledVector(normal,0.04),dir.multiplyScalar(sp),
+    _sp.copy(point).addScaledVector(normal,0.04);
+    fire.spawn(_sp,_sd.multiplyScalar(sp),
       0.8+Math.random()*1.9,0.045+Math.random()*0.09*scaleF,cc[0],cc[1],
       rep.airburst?0.12:0.62,0.32,0.98,1.7);
   }
@@ -4256,11 +4422,12 @@ function impact(point){
   if(!rep.airburst){
     for(var sp2=0;sp2<720*scaleF;sp2++){
       var pa=Math.random()*Math.PI*2,ps=0.55+Math.random()*0.75;
-      var pdir=normal.clone().multiplyScalar(0.35+Math.random()*0.75)
+      _sd.copy(normal).multiplyScalar(0.35+Math.random()*0.75)
         .addScaledVector(tangent,Math.cos(pa)*ps)
         .addScaledVector(bitan,Math.sin(pa)*ps).normalize();
-      fire.spawn(point.clone().addScaledVector(normal,0.05),
-        pdir.multiplyScalar((1.5+Math.random()*2.3)*scaleF),
+      _sp.copy(point).addScaledVector(normal,0.05);
+      fire.spawn(_sp,
+        _sd.multiplyScalar((1.5+Math.random()*2.3)*scaleF),
         1.1+Math.random()*1.7,0.014+Math.random()*0.026,
         Math.random()<0.5?0xfff6da:0xffc266,0xff5a08,
         0.95,0.10,1,0.25);
@@ -4268,11 +4435,12 @@ function impact(point){
     /* 大火團：慢、脹、半透明，給爆炸體積與層次 */
     for(var bc2=0;bc2<220*scaleF;bc2++){
       var ba=Math.random()*Math.PI*2,bs=Math.random()*0.55;
-      var bdir=normal.clone().multiplyScalar(0.75+Math.random()*0.7)
+      _sd.copy(normal).multiplyScalar(0.75+Math.random()*0.7)
         .addScaledVector(tangent,Math.cos(ba)*bs)
         .addScaledVector(bitan,Math.sin(ba)*bs).normalize();
-      fire.spawn(point.clone().addScaledVector(normal,0.06),
-        bdir.multiplyScalar((0.45+Math.random()*0.85)*scaleF),
+      _sp.copy(point).addScaledVector(normal,0.06);
+      fire.spawn(_sp,
+        _sd.multiplyScalar((0.45+Math.random()*0.85)*scaleF),
         1.5+Math.random()*1.4,0.09+Math.random()*0.10*scaleF,
         0xffd9a0,0xb23a08,rep.airburst?0.05:0.30,0.42,0.42,2.4);
     }
@@ -4280,11 +4448,12 @@ function impact(point){
   if(rep.ocean&&!rep.airburst){
     for(var w=0;w<880*scaleF;w++){
       var wa=Math.random()*Math.PI*2,wsp=Math.random()*0.4;
-      var wdir=normal.clone().multiplyScalar(1.15+Math.random()*1.5)
+      _sd.copy(normal).multiplyScalar(1.15+Math.random()*1.5)
         .addScaledVector(tangent,Math.cos(wa)*wsp)
         .addScaledVector(bitan,Math.sin(wa)*wsp).normalize();
-      fire.spawn(point.clone().addScaledVector(normal,0.03),
-        wdir.multiplyScalar((0.9+Math.random()*1.5)*scaleF),
+      _sp.copy(point).addScaledVector(normal,0.03);
+      fire.spawn(_sp,
+        _sd.multiplyScalar((0.9+Math.random()*1.5)*scaleF),
         1.0+Math.random()*1.5,0.05+Math.random()*0.08,
         Math.random()<0.5?0xeaf7ff:0x7fd0f2,0x1c5f8a,0.85,0.25,0.85,2.0);
     }
@@ -4294,11 +4463,12 @@ function impact(point){
   }
   for(var s2=0;s2<330*scaleF;s2++){
     var sa=Math.random()*Math.PI*2,ss=Math.random();
-    var sdir=normal.clone().multiplyScalar(0.5+Math.random()*0.8)
+    _sd.copy(normal).multiplyScalar(0.5+Math.random()*0.8)
       .addScaledVector(tangent,Math.cos(sa)*ss*0.7)
       .addScaledVector(bitan,Math.sin(sa)*ss*0.7).normalize();
-    smoke.spawn(point.clone().addScaledVector(normal,0.05),
-      sdir.multiplyScalar((0.4+Math.random()*0.9)*scaleF),
+    _sp.copy(point).addScaledVector(normal,0.05);
+    smoke.spawn(_sp,
+      _sd.multiplyScalar((0.4+Math.random()*0.9)*scaleF),
       1.8+Math.random()*2.4,0.13+Math.random()*0.16,
       rep.ocean?0xaebfc8:0x6e5c4c,0x2c2723,rep.airburst?0:0.16,0.55,0.42,3.0);
   }
@@ -4329,7 +4499,10 @@ function impact(point){
     });
     tsunamiEvents.sort(function(a,b){return a.at-b.at;});
   }
-  if(rep.ocean&&!rep.airburst)buildSeabed(point,normal,scaleF);
+  /* 海床要等水下鏡頭（t≈0.5 秒）才入畫：建立延後 0.3 秒，
+     stepAftermath 對 seabed 有 null 守衛，時序安全 */
+  if(rep.ocean&&!rep.airburst)
+    deferFX(0.30,function(){buildSeabed(point,normal,scaleF);});
   else if(seabed)seabed.visible=false;
 
   /* mark destroyed landmarks */
@@ -4591,6 +4764,7 @@ function nextAim(){
   document.body.classList.remove('deep');
   document.body.classList.remove('inspect');
   panX=0;panY=0;clearImpactView();
+  deferredFX.length=0;
   /* surface waves keep spreading and fade out on their own clock */
   aftermath=null;seaLevel=0;if(seabed)seabed.visible=false;
   if(SIZES[sizeIdx].cost>left){
@@ -5796,6 +5970,10 @@ function animate(){
 
     fire.update(dt);
     smoke.update(dt);
+    runDeferredFX();
+    if(warmDomeMesh&&!warmDomeMesh.parent){
+      warmDomeMesh.geometry.dispose();warmDomeMesh=null;
+    }
     updateEffects(dt);
     flashLight.intensity*=Math.pow(0.002,dt);
     if(flashLight.intensity<0.02)flashLight.intensity=0;
