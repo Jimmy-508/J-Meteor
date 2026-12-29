@@ -1912,13 +1912,18 @@ function buildCities(){
     var city={lm:lm,card:buildPaperCard(lm),dmg:0,target:0,delay:0,
       kind:'blast',active:false,popK:0,zoom:1,zoomV:0,tiltSign:(lm.name.length%2?1:-1),
       hitT:-1,hitFor:0,hitAmp:0,hitFreq:20,hitDecay:6,hitDur:0,
-      hitRollAmp:0,hitRollSign:1,hitRoll:0,hitDir:null};
+      hitRollAmp:0,hitRollSign:1,hitRoll:0,hitDir:null,
+      flyState:0,flyT:0,flyDur:1,flySpin:0,flyShook:false,facing:0,
+      flyS:new THREE.Vector3(),flyC:new THREE.Vector3(),flyE:new THREE.Vector3(),
+      flyCen:new THREE.Vector3(),flyOff:new THREE.Vector3(),
+      flyAxis:new THREE.Vector3(1,0,0),flyQ:new THREE.Quaternion(),
+      flyQ0:new THREE.Quaternion()};
     lm.city=city;cities.push(city);
   });
 }
 setTimeout(buildCities,4200);
 function damageCity(city,severity,delay,kind,dir){
-  if(!city||severity<=0.03)return;
+  if(!city||city.flyState===2||severity<=0.03)return;
   city.active=true;
   var st=clamp(severity*1.05,0,1);
   if(st>city.target){
@@ -1927,6 +1932,9 @@ function damageCity(city,severity,delay,kind,dir){
     city.delay=Math.min(city.delay>0?city.delay:99,delay+0.12);
   }
 }
+/* ---- destroyed-tier flight (plan C): torn off, flung at the camera ---- */
+var _flQ=new THREE.Quaternion(),_flV=new THREE.Vector3(),_flV2=new THREE.Vector3();
+var flyCount=0;
 /* ---- hit reaction: the moment the shock front reaches a card ----
    The card is slapped by the blast before the damage ramp folds and
    chars it: a fast damped flutter on its base hinge, a small sideways
@@ -2003,9 +2011,102 @@ function spawnPaperBurst(city,destroyed){
       0.9+Math.random()*0.6,tint);
   }
 }
+/* startFlight: the shock front tears the card off its base and flings
+   it at the camera. The path is a quadratic bezier in world space —
+   S the card's centre at tear-off, C a bulge along the blast tangent
+   and off the surface (the first frames tear sideways, away from the
+   impact), E just past the lens — eased so the card accelerates as it
+   closes (the last stretch is the fastest) while tumbling around a
+   world axis. Perspective does the growing. When it rushes within
+   ~1 unit of the camera it trips the shared camera shake once, small
+   and short; past the lens (or out of time) the mesh is hidden and
+   only the scorch mark remains. No new geometry, materials or
+   textures: the same card, reparented to the scene for the flight. */
+function startFlight(city){
+  var card=city.card;if(!card||city.flyState!==0)return;
+  spawnPaperBurst(city,true);
+  city.flyState=1;city.flyT=0;city.flyDur=0.9+Math.random()*0.3;
+  city.flyShook=false;flyCount++;
+  /* scorch mark: the contact shadow stays behind on the globe,
+     detached from the card, darker and a little wider than the
+     footprint it shaded */
+  earthGroup.attach(card.shadow);
+  card.shadowMat.opacity=0.82;
+  card.shadow.scale.multiplyScalar(1.3);
+  /* path anchors, measured while the card is still on the globe */
+  card.mesh.getWorldPosition(_flV);
+  city.flyCen.set(0,card.h/2,0);card.mesh.localToWorld(city.flyCen);
+  city.flyS.copy(city.flyCen);
+  card.base.getWorldQuaternion(city.flyQ0);
+  city.flyQ.copy(city.flyQ0);
+  /* the centre's offset from the base origin, in base-local terms,
+     so the tumble can pivot on the centre, not the foot */
+  _flQ.copy(city.flyQ0).invert();
+  city.flyOff.copy(city.flyCen).sub(_flV).applyQuaternion(_flQ);
+  /* directions: surface normal, blast tangent (world), toward camera */
+  _flV.copy(cityWorldPos(city));
+  _flV2.copy(_flV).sub(CENTER).normalize();
+  _hbT.set(0,0,0);
+  if(city.hitDir)_hbT.copy(city.hitDir).applyQuaternion(earthGroup.getWorldQuaternion(_q));
+  if(_hbT.lengthSq()<1e-6){
+    _hbT.copy(camera.position).sub(_flV);
+    _hbT.addScaledVector(_flV2,-_hbT.dot(_flV2));
+    if(_hbT.lengthSq()<1e-6)_hbT.set(1,0,0);
+  }
+  _hbT.normalize();
+  _hbB.copy(camera.position).sub(_flV).normalize();
+  city.flyC.copy(city.flyS).addScaledVector(_hbT,0.5)
+    .addScaledVector(_flV2,0.34).addScaledVector(_hbB,0.15);
+  camera.getWorldDirection(_hbV);
+  city.flyE.copy(camera.position).addScaledVector(_hbV,0.55);
+  /* tumble axis: across the line of flight, so the card rolls over
+     as it comes; spin 2.3–3.6 rad/s, quickening with the approach */
+  city.flyAxis.copy(_hbB).cross(_hbT);
+  if(city.flyAxis.lengthSq()<1e-4)
+    city.flyAxis.set(1,0,0).applyQuaternion(camera.quaternion);
+  city.flyAxis.normalize();
+  city.flySpin=2.3+Math.random()*1.3;
+  scene.attach(card.base);
+  card.mesh.frustumCulled=false;
+}
+function updateFlight(city,dt){
+  var card=city.card;
+  city.flyT+=dt;
+  var u=clamp(city.flyT/city.flyDur,0,1);
+  var ue=u*(0.25+0.75*u),a=1-ue;
+  city.flyCen.copy(city.flyS).multiplyScalar(a*a)
+    .addScaledVector(city.flyC,2*a*ue)
+    .addScaledVector(city.flyE,ue*ue);
+  _flQ.setFromAxisAngle(city.flyAxis,city.flySpin*dt*(0.6+0.9*ue));
+  city.flyQ.premultiply(_flQ);
+  card.base.quaternion.copy(city.flyQ);
+  _flV.copy(city.flyOff).applyQuaternion(city.flyQ);
+  card.base.position.copy(city.flyCen).sub(_flV);
+  if(!city.flyShook&&city.flyCen.distanceTo(camera.position)<1.05){
+    city.flyShook=true;
+    if(!REDUCED)shake=Math.max(shake,0.013);
+  }
+  if(u>=1||city.flyCen.distanceTo(camera.position)<0.30){
+    city.flyState=2;flyCount--;card.mesh.visible=false;
+  }
+}
 function applyCardDamage(city){
   var card=city.card;if(!card)return;
   var d=city.dmg;
+  if(city.flyState>0){
+    /* airborne or gone: a light scorch tint only — no fold (it tore
+       off instead of folding) and the ground shadow is the scorch
+       mark now, whose opacity the flight code owns. The full char
+       ramp would blacken the card mid-flight into a dark slab just
+       as it fills the lens; it has to stay recognizably itself while
+       it rushes the camera — the burnt read lives in the ground
+       mark it leaves behind. */
+    var tcF=city.kind==='flood'?_mud:_char;
+    card.mats.forEach(function(m){
+      m.color.copy(m.userData.orig).lerp(tcF,Math.min(1,d*1.1)*0.3);
+    });
+    return;
+  }
   /* the fold-back only reads while the tab is popped up; a destroyed
      card lying flat off-centre stays flat (charring still applies) */
   card.tiltG.rotation.x=d*d*1.22*(city.popK==null?1:city.popK);
@@ -2025,6 +2126,13 @@ function updateCities(dt){
   var camLocal=null;
   cities.forEach(function(city){
     var card=city.card;if(!card)return;
+    if(city.flyState===1)updateFlight(city,dt);
+    if(city.flyState>0){
+      /* airborne or gone: the pose drivers below rest — the flight
+         (or the scorch mark it left) owns the card; the damage ramp
+         at the bottom still runs, so the char creep and the
+         bookkeeping stay in step */
+    }else{
     /* yaw: face the viewer around the surface normal, so the pop-up
        hinge always rises toward the viewer */
     if(camLocal===null)camLocal=earthGroup.worldToLocal(camera.position.clone());
@@ -2032,7 +2140,7 @@ function updateCities(dt){
     var facing=-1;
     if(_yawV.lengthSq()>1e-6){
       _yawV.normalize().applyQuaternion(card.invBaseQuat);
-      facing=_yawV.y;
+      facing=_yawV.y;city.facing=facing;
       /* re-aim only when the view direction has a usable tangent component:
          near the disc centre it vanishes, atan2 degenerates into noise and
          the tab spins/flips as a landmark crosses the middle of the screen.
@@ -2170,11 +2278,21 @@ function updateCities(dt){
           Math.sin(city.hitFreq*0.92*city.hitT+0.7)*hEnv;
       }
     }
+    }
     if(city.dmg>0)applyCardDamage(city);
     if(!city.active)return;
     if(city.dmg>=city.target){city.active=false;return;}
     if(city.delay>0){city.delay-=dt;return;}
-    if(city.target>city.hitFor){city.hitFor=city.target;startHitReaction(city);}
+    if(city.target>city.hitFor){
+      city.hitFor=city.target;
+      if(city.flyState===0){
+        /* destroyed tier on the camera's hemisphere is torn off and
+           flung at the lens (plan C); the back hemisphere, an over-cap
+           concurrency and every heavy hit keep the slap + fold */
+        if(city.target>=0.85&&flyCount<6&&(city.facing||0)>0)startFlight(city);
+        else startHitReaction(city);
+      }
+    }
     city.dmg=Math.min(city.target,city.dmg+dt*0.85);
     applyCardDamage(city);
   });
@@ -2191,7 +2309,21 @@ function resetCities(){
     card.rollG.rotation.x=0;
     card.mats.forEach(function(m){m.color.copy(m.userData.orig);});
     card.shadowMat.opacity=0.5;
+    if(city.flyState>0){
+      /* a flown card comes home: base back onto the globe at its
+         landmark, shadow back under the card (pose code re-scales
+         and re-places it next frame), flight state wiped */
+      city.flyState=0;city.flyT=0;city.flyShook=false;
+      card.mesh.visible=true;card.mesh.frustumCulled=true;
+      earthGroup.add(card.base);
+      card.base.position.copy(city.lm.dir).multiplyScalar(R*0.9988);
+      card.base.quaternion.setFromUnitVectors(new THREE.Vector3(0,1,0),city.lm.dir);
+      card.yawG.add(card.shadow);
+      card.shadow.rotation.set(-Math.PI/2,0,0);
+      card.shadow.position.set(0,0.0012,0);
+    }
   });
+  flyCount=0;
   paperScraps.clear();
   holes=[];
 }
@@ -5870,7 +6002,7 @@ function updateLabels(){
         ly=(-_pv.y*0.5+0.5)*window.innerHeight;
     /* a centre card springs to 3x and would swallow its own label:
        lift the label above the card's projected top while zoomed */
-    if(lm.city&&lm.city.card&&lm.city.zoom>1.05){
+    if(lm.city&&lm.city.flyState===0&&lm.city.card&&lm.city.zoom>1.05){
       _lv.set(0,lm.city.card.h,0);
       lm.city.card.mesh.localToWorld(_lv).project(camera);
       if(_lv.z<1){
