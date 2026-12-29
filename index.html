@@ -1914,6 +1914,9 @@ function buildCities(){
       hitT:-1,hitFor:0,hitAmp:0,hitFreq:20,hitDecay:6,hitDur:0,
       hitRollAmp:0,hitRollSign:1,hitRoll:0,hitDir:null,
       flyState:0,flyT:0,flyDur:1,flySpin:0,flyShook:false,facing:0,
+      stageT:0,stageDist:1,stageQ:false,stageWait:0,stageExitOn:false,
+      stageChain:new THREE.Quaternion(),stageInvChain:new THREE.Quaternion(),
+      stageExitS:new THREE.Vector3(),
       flyS:new THREE.Vector3(),flyC:new THREE.Vector3(),flyE:new THREE.Vector3(),
       flyCen:new THREE.Vector3(),flyOff:new THREE.Vector3(),
       flyAxis:new THREE.Vector3(1,0,0),flyQ:new THREE.Quaternion(),flyMiss:new THREE.Vector3(0.35,0.15,0),
@@ -1940,6 +1943,27 @@ var flyCount=0;
    whole simulation breathes at 0.35x for ~1.2 real seconds while
    the camera leans in — native time scaling, no cuts, no flashes */
 var slowmo={active:false,t:0,dur:1.2,city:null,used:false,env:0};
+/* ---- centre stage show (v11): one destroyed card at a time is
+   flown to the middle of the frame, held there in a slow-motion
+   dwell, then rushed out past the lens — a three-act camera beat
+   timed in REAL seconds (frameRdt), not the slow-mo-scaled world
+   dt, so the show keeps its cinematic length whatever the world
+   is doing. Later destroyed cards queue (max 2, max 3.6 s wait,
+   damage frozen while they wait); overflow and expired waiters
+   keep the v10 tear-off path. ---- */
+var stageShow={cur:null,queue:[]};
+var frameRdt=0;
+var _ssHero=new THREE.Vector3(),_ssM=new THREE.Matrix4(),
+    _ssQ=new THREE.Quaternion(),_ssR=new THREE.Quaternion(),
+    _ssX=new THREE.Vector3(),_ssY=new THREE.Vector3(),
+    _ssZ=new THREE.Vector3(),_ssAx=new THREE.Vector3();
+function heroSlowmo(city){
+  if(city===heroCity&&!slowmo.used&&!REDUCED&&
+     state==='aftermath'&&!impactView.active){
+    slowmo.used=true;slowmo.active=true;slowmo.t=0;
+    slowmo.city=city;
+  }
+}
 var launchHeroCity=null,heroCity=null;
 var _camPrev=new THREE.Vector3(),_camVel=new THREE.Vector3(),_camVelAt=-1;
 var _flF=new THREE.Vector3(),_clT=new THREE.Vector3(),_smT=new THREE.Vector3();
@@ -2150,6 +2174,188 @@ function updateFlight(city,dt){
     city.flyState=2;flyCount--;card.mesh.visible=false;
   }
 }
+/* startStageShow: the same tear-off as startFlight (burst, scorch
+   mark, anchors, reparent), plus the stage kit — the hero distance
+   solved from the card's measured projected height so it fills
+   52% of the frame height at centre stage, and the card's frozen
+   internal pose chain, captured so the show can aim the printed
+   face at the camera exactly while the base group is driven. */
+function startStageShow(city){
+  var card=city.card;if(!card||city.flyState!==0)return;
+  spawnPaperBurst(city,true);
+  city.flyState=3;city.stageT=0;city.stageExitOn=false;
+  city.flyShook=false;flyCount++;
+  stageShow.cur=city;
+  earthGroup.attach(card.shadow);
+  card.shadowMat.opacity=0.82;
+  card.shadow.scale.multiplyScalar(1.3);
+  card.mesh.getWorldPosition(_flV);
+  city.flyCen.set(0,card.h/2,0);card.mesh.localToWorld(city.flyCen);
+  city.flyS.copy(city.flyCen);
+  card.base.getWorldQuaternion(city.flyQ0);
+  city.flyQ.copy(city.flyQ0);
+  _flQ.copy(city.flyQ0).invert();
+  city.flyOff.copy(city.flyCen).sub(_flV).applyQuaternion(_flQ);
+  _flV.set(0,0,0);card.mesh.localToWorld(_flV);
+  _flV2.set(0,card.h,0);card.mesh.localToWorld(_flV2);
+  var cardH=_flV.distanceTo(_flV2);
+  city.stageDist=Math.max(0.3,
+    cardH/(2*0.52*Math.tan(camera.fov*Math.PI/360)));
+  card.mesh.getWorldQuaternion(_flQ);
+  city.stageChain.copy(city.flyQ0).invert().multiply(_flQ);
+  city.stageInvChain.copy(city.stageChain).invert();
+  _flV.copy(cityWorldPos(city));
+  _flV2.copy(_flV).sub(CENTER).normalize();
+  _hbT.set(0,0,0);
+  if(city.hitDir)_hbT.copy(city.hitDir).applyQuaternion(earthGroup.getWorldQuaternion(_q));
+  if(_hbT.lengthSq()<1e-6){
+    _hbT.copy(camera.position).sub(_flV);
+    _hbT.addScaledVector(_flV2,-_hbT.dot(_flV2));
+    if(_hbT.lengthSq()<1e-6)_hbT.set(1,0,0);
+  }
+  _hbT.normalize();
+  _hbB.copy(camera.position).sub(_flV).normalize();
+  city.flyC.copy(city.flyS).addScaledVector(_hbT,0.5)
+    .addScaledVector(_flV2,0.34).addScaledVector(_hbB,0.15);
+  _hbV.copy(city.flyS).project(camera);
+  var missSide=_hbV.x>=0?1:-1;
+  if(Math.abs(_hbV.x)<0.2)missSide=Math.random()<0.5?-1:1;
+  city.flyMiss.set(missSide*(0.30+Math.random()*0.10),
+    0.12+Math.random()*0.16,0);
+  city.flyAxis.copy(_hbB).cross(_hbT);
+  if(city.flyAxis.lengthSq()<1e-4)
+    city.flyAxis.set(1,0,0).applyQuaternion(camera.quaternion);
+  city.flyAxis.normalize();
+  city.flyAxis.multiplyScalar(0.30).addScaledVector(_hbB,0.85).normalize();
+  city.flySpin=2.3+Math.random()*1.3;
+  card.mesh.renderOrder=20;
+  card.mats.forEach(function(m){m.transparent=true;});
+  scene.attach(card.base);
+  card.mesh.frustumCulled=false;
+  heroSlowmo(city);
+}
+/* the base-group quaternion that puts the card's printed face
+   square to the camera with its top toward the camera's up,
+   given the pose chain frozen at tear-off */
+function stageFaceQuat(city){
+  _ssZ.copy(camera.position).sub(city.flyCen).normalize();
+  _ssY.set(0,1,0).applyQuaternion(camera.quaternion);
+  _ssX.crossVectors(_ssY,_ssZ);
+  if(_ssX.lengthSq()<1e-6)
+    _ssX.set(1,0,0).applyQuaternion(camera.quaternion);
+  _ssX.normalize();
+  _ssY.crossVectors(_ssZ,_ssX);
+  _ssM.makeBasis(_ssX,_ssY,_ssZ);
+  _ssQ.setFromRotationMatrix(_ssM);
+  _ssQ.multiply(city.stageInvChain);
+}
+function updateStageShow(city,rdt){
+  var card=city.card;
+  city.stageT+=rdt;
+  var t=city.stageT;
+  camera.getWorldDirection(_flF);
+  if(t<0.95){
+    /* act I — entry: the tear-off bezier eased out, decelerating
+       into the hero slot dead centre of the frame, the face
+       squaring to the camera as it arrives */
+    var u=t/0.95,e=1-Math.pow(1-u,3),a=1-e;
+    _ssHero.copy(camera.position).addScaledVector(_flF,city.stageDist);
+    city.flyCen.copy(city.flyS).multiplyScalar(a*a)
+      .addScaledVector(city.flyC,2*a*e)
+      .addScaledVector(_ssHero,e*e);
+    stageFaceQuat(city);
+    city.flyQ.slerpQuaternions(city.flyQ0,_ssQ,e);
+  }else if(t<1.85){
+    /* act II — dwell: dead centre, an 8% push-in across the hold,
+       a slow turn around an axis tilted off the line of sight —
+       the face stays readable the whole time */
+    var dw=(t-0.95)/0.9;
+    _ssHero.copy(camera.position)
+      .addScaledVector(_flF,city.stageDist*(1-0.08*dw));
+    city.flyCen.copy(_ssHero);
+    stageFaceQuat(city);
+    _ssAx.copy(_ssZ).addScaledVector(_ssX,0.38)
+      .addScaledVector(_ssY,0.22).normalize();
+    _ssR.setFromAxisAngle(_ssAx,0.55*(t-0.95));
+    city.flyQ.copy(_ssQ).premultiply(_ssR);
+  }else{
+    /* act III — exit: ease-in rush past the lens, homing on the
+       live camera with the same velocity lead and near-miss as
+       the tear-off path */
+    var et=t-1.85,u2=clamp(et/0.55,0,1);
+    if(!city.stageExitOn){
+      city.stageExitOn=true;
+      city.stageExitS.copy(city.flyCen);
+      city.flyC.copy(city.flyCen).lerp(camera.position,0.35);
+    }
+    if(_camVelAt!==elapsed){
+      if(_camVelAt<0||rdt<=0)_camVel.set(0,0,0);
+      else{
+        _flV.copy(camera.position).sub(_camPrev).divideScalar(rdt);
+        if(_flV.length()>3)_flV.setLength(3);
+        _camVel.lerp(_flV,0.5);
+      }
+      _camPrev.copy(camera.position);_camVelAt=elapsed;
+    }
+    _flV.set(1,0,0).applyQuaternion(camera.quaternion);
+    _flV2.set(0,1,0).applyQuaternion(camera.quaternion);
+    var remain=Math.max(0,0.55-et);
+    city.flyE.copy(camera.position)
+      .addScaledVector(_camVel,remain*0.6)
+      .addScaledVector(_flF,0.55)
+      .addScaledVector(_flV,city.flyMiss.x)
+      .addScaledVector(_flV2,city.flyMiss.y);
+    var ue=u2*u2,a2=1-ue;
+    city.flyCen.copy(city.stageExitS).multiplyScalar(a2*a2)
+      .addScaledVector(city.flyC,2*a2*ue)
+      .addScaledVector(city.flyE,ue*ue);
+    _flQ.setFromAxisAngle(city.flyAxis,city.flySpin*rdt*(0.6+0.9*ue));
+    city.flyQ.premultiply(_flQ);
+    if(!city.flyShook&&city.flyCen.distanceTo(camera.position)<1.05){
+      city.flyShook=true;
+      if(!REDUCED)shake=Math.max(shake,0.013);
+    }
+    var pastLens=_flV.copy(city.flyCen).sub(camera.position).dot(_flF);
+    if(u2>=1||city.flyCen.distanceTo(camera.position)<0.22||pastLens<-0.08){
+      city.flyState=2;flyCount--;card.mesh.visible=false;
+      if(stageShow.cur===city)stageShow.cur=null;
+      return;
+    }
+  }
+  card.base.quaternion.copy(city.flyQ);
+  _flV.copy(city.flyOff).applyQuaternion(city.flyQ);
+  card.base.position.copy(city.flyCen).sub(_flV);
+}
+/* destroyed + front hemisphere: the first card takes the stage,
+   the next two queue with their damage frozen (no fold while
+   they wait); overflow and stale waiters keep the v10 path */
+function requestStageShow(city){
+  if(city.stageQ||city.flyState!==0)return;
+  if(!stageShow.cur&&stageShow.queue.length===0)startStageShow(city);
+  else if(stageShow.queue.length<2){
+    city.stageQ=true;city.stageWait=0;stageShow.queue.push(city);
+  }else{
+    startFlight(city);heroSlowmo(city);
+  }
+}
+function updateStageQueue(){
+  var w=0;
+  for(var i=0;i<stageShow.queue.length;i++){
+    var c=stageShow.queue[i];
+    c.stageWait+=frameRdt;
+    if(c.stageWait>3.6){
+      c.stageQ=false;c.stageWait=0;
+      if(c.flyState===0)startFlight(c);
+    }else stageShow.queue[w++]=c;
+  }
+  stageShow.queue.length=w;
+  if(!stageShow.cur&&stageShow.queue.length){
+    var n=stageShow.queue[0];
+    stageShow.queue.copyWithin(0,1);stageShow.queue.length--;
+    n.stageQ=false;n.stageWait=0;
+    if(n.flyState===0)startStageShow(n);
+  }
+}
 function applyCardDamage(city){
   var card=city.card;if(!card)return;
   var d=city.dmg;
@@ -2187,9 +2393,11 @@ var _yawV=new THREE.Vector3(),_popV=new THREE.Vector3(),_wpV=new THREE.Vector3()
     _upR=new THREE.Vector3();
 function updateCities(dt){
   var camLocal=null;
+  updateStageQueue();
   cities.forEach(function(city){
     var card=city.card;if(!card)return;
     if(city.flyState===1)updateFlight(city,dt);
+    else if(city.flyState===3)updateStageShow(city,frameRdt);
     if(city.flyState>0){
       /* airborne or gone: the pose drivers below rest — the flight
          (or the scorch mark it left) owns the card; the damage ramp
@@ -2349,23 +2557,20 @@ function updateCities(dt){
     if(city.target>city.hitFor){
       city.hitFor=city.target;
       if(city.flyState===0){
-        /* destroyed tier on the camera's hemisphere is torn off and
-           flung at the lens (plan C); the back hemisphere, an over-cap
-           concurrency and every heavy hit keep the slap + fold */
+        /* destroyed tier on the camera's hemisphere takes the
+           centre stage show (v11) — first come first served, a
+           short queue behind it, overflow keeps the v10 tear-off;
+           the back hemisphere and every heavy hit keep the
+           slap + fold */
         if(city.target>=0.85&&flyCount<6&&(city.facing||0)>0){
-          startFlight(city);
-          /* the hero's tear-off gets the slow-motion beat:
-             once per impact, only the hero card, and never
-             over a view the user has grabbed */
-          if(city===heroCity&&!slowmo.used&&!REDUCED&&
-             state==='aftermath'&&!impactView.active){
-            slowmo.used=true;slowmo.active=true;slowmo.t=0;
-            slowmo.city=city;
-          }
+          requestStageShow(city);
         }
         else startHitReaction(city);
       }
     }
+    /* queued for the stage: damage frozen — the card waits on the
+       globe untouched instead of folding before its turn */
+    if(city.stageQ)return;
     city.dmg=Math.min(city.target,city.dmg+dt*0.85);
     applyCardDamage(city);
   });
@@ -2376,6 +2581,7 @@ function resetCities(){
     city.active=false;city.dmg=0;city.target=0;city.delay=0;
     city.zoom=1;city.zoomV=0;
     city.hitT=-1;city.hitFor=0;city.hitRoll=0;city.hitDir=null;
+    city.stageQ=false;city.stageWait=0;city.stageT=0;city.stageExitOn=false;
     var card=city.card;if(!card)return;
     card.mesh.scale.setScalar(1);
     card.tiltG.rotation.set(0,0,0);card.tiltG.position.y=0;
@@ -2400,6 +2606,7 @@ function resetCities(){
     }
   });
   flyCount=0;
+  stageShow.cur=null;stageShow.queue.length=0;
   slowmo.active=false;slowmo.env=0;
   paperScraps.clear();
   holes=[];
@@ -6270,6 +6477,7 @@ function animate(){
   requestAnimationFrame(animate);
   try{
     var dt=Math.min(clock.getDelta(),0.05);
+    frameRdt=dt;
     /* hero slow-motion beat: scale the whole simulation's dt —
        native time scaling, so every system (cities, waves,
        camera, smoke) breathes together for ~1.2 real seconds;
