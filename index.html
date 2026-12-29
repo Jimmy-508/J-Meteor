@@ -1910,18 +1910,97 @@ function buildCities(){
   landmarks.forEach(function(lm){
     lm.coast=maskData?coastDistanceDeg(lm.lat,lm.lon,false):3;
     var city={lm:lm,card:buildPaperCard(lm),dmg:0,target:0,delay:0,
-      kind:'blast',active:false,popK:0,zoom:1,zoomV:0,tiltSign:(lm.name.length%2?1:-1)};
+      kind:'blast',active:false,popK:0,zoom:1,zoomV:0,tiltSign:(lm.name.length%2?1:-1),
+      hitT:-1,hitFor:0,hitAmp:0,hitFreq:20,hitDecay:6,hitDur:0,
+      hitRollAmp:0,hitRollSign:1,hitRoll:0,hitDir:null};
     lm.city=city;cities.push(city);
   });
 }
 setTimeout(buildCities,4200);
-function damageCity(city,severity,delay,kind){
+function damageCity(city,severity,delay,kind,dir){
   if(!city||severity<=0.03)return;
   city.active=true;
   var st=clamp(severity*1.05,0,1);
   if(st>city.target){
     city.target=st;city.kind=kind;
+    if(dir)city.hitDir=dir.clone();
     city.delay=Math.min(city.delay>0?city.delay:99,delay+0.12);
+  }
+}
+/* ---- hit reaction: the moment the shock front reaches a card ----
+   The card is slapped by the blast before the damage ramp folds and
+   chars it: a fast damped flutter on its base hinge, a small sideways
+   tip away from the wave, a ring of paper dust bursting from its base
+   and a handful of torn paper scraps that spin, fall and settle.
+   Two tiers by target severity: destroyed (>=0.85, the report's
+   destroyed band) gets the full slap; heavy damage gets a shake. */
+var _hbP=new THREE.Vector3(),_hbN=new THREE.Vector3(),_hbT=new THREE.Vector3(),
+    _hbB=new THREE.Vector3(),_hbV=new THREE.Vector3(),_hbVe=new THREE.Vector3(),
+    _hbW=new THREE.Vector3();
+function startHitReaction(city){
+  var card=city.card;if(!card)return;
+  var destroyed=city.target>=0.85;
+  city.hitT=0;
+  city.hitAmp=destroyed?0.55:0.20;
+  city.hitFreq=destroyed?24:20;
+  city.hitDecay=destroyed?4.2:6.0;
+  city.hitDur=destroyed?1.15:0.7;
+  city.hitRollAmp=destroyed?0.16:0.06;
+  city.hitRollSign=1;
+  if(city.hitDir){
+    _hbW.copy(city.hitDir).applyQuaternion(earthGroup.getWorldQuaternion(_q));
+    card.mesh.getWorldQuaternion(_tq);
+    _hbT.set(1,0,0).applyQuaternion(_tq);
+    if(_hbW.lengthSq()>1e-6&&_hbT.lengthSq()>1e-6)
+      city.hitRollSign=_hbW.dot(_hbT)>=0?-1:1;
+  }
+  spawnPaperBurst(city,destroyed);
+}
+function spawnPaperBurst(city,destroyed){
+  var card=city.card;if(!card)return;
+  var flood=city.kind==='flood';
+  _hbP.copy(cityWorldPos(city));
+  _hbN.copy(_hbP).sub(CENTER).normalize();
+  var hasDir=false;
+  if(city.hitDir){
+    _hbW.copy(city.hitDir).applyQuaternion(earthGroup.getWorldQuaternion(_q));
+    if(_hbW.lengthSq()>1e-6){_hbW.normalize();hasDir=true;}
+  }
+  if(!hasDir)_hbW.set(0,0,0);
+  _hbT.set(0,1,0);if(Math.abs(_hbN.y)>0.93)_hbT.set(1,0,0);
+  _hbT.cross(_hbN).normalize();
+  _hbB.copy(_hbN).cross(_hbT).normalize();
+  var zw=card.w*city.zoom,th=card.h*city.zoom;
+  /* paper dust: a soft ring bursting outward from the card's base,
+     ridden on the existing smoke pool (zero allocation) */
+  var nDust=destroyed?(flood?5:12):(flood?2:5);
+  for(var i=0;i<nDust;i++){
+    var a=Math.random()*Math.PI*2;
+    _hbV.copy(_hbP).addScaledVector(_hbN,0.012)
+      .addScaledVector(_hbT,Math.cos(a)*zw*0.45)
+      .addScaledVector(_hbB,Math.sin(a)*zw*0.45);
+    _hbVe.copy(_hbT).multiplyScalar(Math.cos(a)*(0.14+Math.random()*0.20))
+      .addScaledVector(_hbB,Math.sin(a)*(0.14+Math.random()*0.20))
+      .addScaledVector(_hbN,0.08+Math.random()*0.13)
+      .addScaledVector(_hbW,0.10+Math.random()*0.16);
+    smoke.spawn(_hbV,_hbVe,0.8+Math.random()*0.7,0.06+Math.random()*0.07,
+      flood?0xcfc4a6:0xe9e1cd,flood?0x5d5340:0x8f8672,0.12,1.4,0.62,2.8);
+  }
+  /* torn paper scraps: instanced pool, spin + gravity + settle */
+  var nScr=destroyed?12:5,sp=destroyed?1:0.6;
+  for(var j=0;j<nScr;j++){
+    _hbV.copy(_hbP).addScaledVector(_hbN,0.012+Math.random()*th*0.45)
+      .addScaledVector(_hbT,(Math.random()-0.5)*zw*0.7)
+      .addScaledVector(_hbB,(Math.random()-0.5)*zw*0.3);
+    _hbVe.copy(_hbN).multiplyScalar((0.22+Math.random()*0.40)*sp)
+      .addScaledVector(_hbW,(0.15+Math.random()*0.35)*sp)
+      .addScaledVector(_hbT,(Math.random()-0.5)*0.30*sp)
+      .addScaledVector(_hbB,(Math.random()-0.5)*0.30*sp);
+    var tint=flood?(Math.random()<0.6?0x8a7a5c:0x6b5f49):
+      (destroyed&&Math.random()<0.35)?0x35302a:
+      (Math.random()<0.5?0xf5efe0:0xd9cdb2);
+    paperScraps.spawn(_hbV,_hbVe,0.014+Math.random()*0.020,
+      0.9+Math.random()*0.6,tint);
   }
 }
 function applyCardDamage(city){
@@ -2050,7 +2129,7 @@ function updateCities(dt){
         }
       }
     }
-    card.rollG.rotation.z=roll;
+    card.rollG.rotation.z=roll+(city.hitRoll||0);
     /* centre zoom: as the tab reaches the middle of the screen it
        springs to 3x — the pop is the point, so the scale is a damped
        spring on the zoom driver (stiffness 110, zeta ~0.55): a slight
@@ -2075,24 +2154,45 @@ function updateCities(dt){
     card.shadow.scale.set(card.w*1.3*city.zoom,
       (card.w*0.6+(card.h*1.05-card.w*0.6)*foot)*city.zoom,1);
     card.shadow.position.z=-(card.h/2)*foot*city.zoom;
+    /* hit-reaction flutter: rollG.x is the hinge axis itself (popG
+       hinges on x; the upright roll writes rollG.z, the damage fold
+       lives in tiltG, so the three never fight). A destroyed card's
+       centre zoom is already handed to the damage branch above, so
+       the slap owns the card while it plays. */
+    if(city.hitT>=0){
+      city.hitT+=dt;
+      if(city.hitT>=city.hitDur){
+        city.hitT=-1;city.hitRoll=0;card.rollG.rotation.x=0;
+      }else{
+        var hEnv=Math.exp(-city.hitDecay*city.hitT);
+        card.rollG.rotation.x=city.hitAmp*Math.sin(city.hitFreq*city.hitT)*hEnv;
+        city.hitRoll=city.hitRollSign*city.hitRollAmp*
+          Math.sin(city.hitFreq*0.92*city.hitT+0.7)*hEnv;
+      }
+    }
     if(city.dmg>0)applyCardDamage(city);
     if(!city.active)return;
     if(city.dmg>=city.target){city.active=false;return;}
     if(city.delay>0){city.delay-=dt;return;}
+    if(city.target>city.hitFor){city.hitFor=city.target;startHitReaction(city);}
     city.dmg=Math.min(city.target,city.dmg+dt*0.85);
     applyCardDamage(city);
   });
+  paperScraps.update(dt);
 }
 function resetCities(){
   cities.forEach(function(city){
     city.active=false;city.dmg=0;city.target=0;city.delay=0;
     city.zoom=1;city.zoomV=0;
+    city.hitT=-1;city.hitFor=0;city.hitRoll=0;city.hitDir=null;
     var card=city.card;if(!card)return;
     card.mesh.scale.setScalar(1);
     card.tiltG.rotation.set(0,0,0);card.tiltG.position.y=0;
+    card.rollG.rotation.x=0;
     card.mats.forEach(function(m){m.color.copy(m.userData.orig);});
     card.shadowMat.opacity=0.5;
   });
+  paperScraps.clear();
   holes=[];
 }
 function cityWorldPos(city){
@@ -2794,6 +2894,88 @@ function makeParticles(max,blending){
 }
 var fire=makeParticles(7000,THREE.AdditiveBlending);
 var smoke=makeParticles(2800,THREE.NormalBlending);
+
+/* paper scraps: a pooled InstancedMesh of torn-paper shards for the
+   landmark hit reaction — spin, gravity toward the planet centre,
+   settle on the surface, shrink out. Ring allocation, zero per-frame
+   allocation; dead instances are zero-scaled out of the way. */
+var paperScraps=(function(){
+  var MAX=384;
+  var cnv=document.createElement('canvas');cnv.width=cnv.height=64;
+  var g2=cnv.getContext('2d');g2.fillStyle='#ffffff';
+  g2.beginPath();g2.moveTo(16,6);g2.lineTo(44,3);g2.lineTo(59,24);
+  g2.lineTo(51,50);g2.lineTo(27,59);g2.lineTo(7,40);g2.closePath();g2.fill();
+  var tex=new THREE.CanvasTexture(cnv);
+  var mat=new THREE.MeshBasicMaterial({map:tex,alphaTest:0.45,
+    side:THREE.DoubleSide});
+  var im=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1),mat,MAX);
+  im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  im.frustumCulled=false;im.renderOrder=8;scene.add(im);
+  var pos=new Float32Array(MAX*3),vel=new Float32Array(MAX*3),
+      rot=new Float32Array(MAX*3),rvl=new Float32Array(MAX*3),
+      scl=new Float32Array(MAX),life=new Float32Array(MAX),
+      maxLife=new Float32Array(MAX);
+  var dummy=new THREE.Object3D(),cc=new THREE.Color();
+  dummy.scale.setScalar(0);dummy.position.set(0,-99,0);dummy.rotation.set(0,0,0);
+  for(var i0=0;i0<MAX;i0++){
+    dummy.updateMatrix();im.setMatrixAt(i0,dummy.matrix);
+    im.setColorAt(i0,cc.set(0xffffff));
+  }
+  var head=0,anyAlive=false;
+  function spawn(p,v,scale,lifeSec,tint){
+    var i=head;head=(head+1)%MAX;var k=i*3;
+    pos[k]=p.x;pos[k+1]=p.y;pos[k+2]=p.z;
+    vel[k]=v.x;vel[k+1]=v.y;vel[k+2]=v.z;
+    rot[k]=Math.random()*6.283;rot[k+1]=Math.random()*6.283;rot[k+2]=Math.random()*6.283;
+    rvl[k]=(Math.random()-0.5)*14;rvl[k+1]=(Math.random()-0.5)*14;rvl[k+2]=(Math.random()-0.5)*14;
+    scl[i]=scale;life[i]=maxLife[i]=lifeSec;
+    im.setColorAt(i,cc.set(tint));
+    if(im.instanceColor)im.instanceColor.needsUpdate=true;
+    anyAlive=true;
+  }
+  function update(dt){
+    if(!anyAlive)return;
+    var alive=false;
+    for(var i=0;i<MAX;i++){
+      if(life[i]<=0)continue;
+      life[i]-=dt;var k=i*3;
+      if(life[i]<=0){
+        dummy.position.set(0,-99,0);dummy.scale.setScalar(0);
+        dummy.rotation.set(0,0,0);dummy.updateMatrix();
+        im.setMatrixAt(i,dummy.matrix);continue;
+      }
+      alive=true;
+      var dx=pos[k]-CENTER.x,dy=pos[k+1]-CENTER.y,dz=pos[k+2]-CENTER.z;
+      var d=Math.sqrt(dx*dx+dy*dy+dz*dz)||1;
+      if(d<R+0.004){
+        var s=(R+0.004)/d;
+        pos[k]=CENTER.x+dx*s;pos[k+1]=CENTER.y+dy*s;pos[k+2]=CENTER.z+dz*s;
+        vel[k]=vel[k+1]=vel[k+2]=0;
+        rvl[k]*=0.8;rvl[k+1]*=0.8;rvl[k+2]*=0.8;
+      }else{
+        var ga=1.9/d;
+        vel[k]-=dx*ga*dt;vel[k+1]-=dy*ga*dt;vel[k+2]-=dz*ga*dt;
+        pos[k]+=vel[k]*dt;pos[k+1]+=vel[k+1]*dt;pos[k+2]+=vel[k+2]*dt;
+      }
+      rot[k]+=rvl[k]*dt;rot[k+1]+=rvl[k+1]*dt;rot[k+2]+=rvl[k+2]*dt;
+      var age=1-life[i]/maxLife[i];
+      var es=scl[i]*Math.min(1,age*10+0.15)*Math.min(1,(life[i]/maxLife[i])*3.5);
+      dummy.position.set(pos[k],pos[k+1],pos[k+2]);
+      dummy.rotation.set(rot[k],rot[k+1],rot[k+2]);
+      dummy.scale.setScalar(Math.max(0.0001,es));
+      dummy.updateMatrix();im.setMatrixAt(i,dummy.matrix);
+    }
+    anyAlive=alive;
+    im.instanceMatrix.needsUpdate=true;
+  }
+  function clear(){
+    life.fill(0);
+    dummy.position.set(0,-99,0);dummy.scale.setScalar(0);dummy.rotation.set(0,0,0);
+    for(var i=0;i<MAX;i++){dummy.updateMatrix();im.setMatrixAt(i,dummy.matrix);}
+    im.instanceMatrix.needsUpdate=true;anyAlive=false;
+  }
+  return {spawn:spawn,update:update,clear:clear};
+})();
 
 /* rings + flash sprites. Surface shock waves hug the sphere as a
    noise-broken band (a flat tangent ring floats off the limb like
@@ -4338,7 +4520,11 @@ function impact(point){
     else
       sev=deg<rep.blastDeg?1:deg<rep.blastDeg*2.3?
         0.62*(1-(deg-rep.blastDeg)/(rep.blastDeg*1.3)):0;
-    if(sev>0.04)damageCity(lm.city,sev,deg*Math.PI/180*0.55,'blast');
+    if(sev>0.04){
+      _hbT.copy(lm.dir).addScaledVector(localDir,-lm.dir.dot(localDir));
+      damageCity(lm.city,sev,deg*Math.PI/180*0.55,'blast',
+        _hbT.lengthSq()>1e-6?_hbT.normalize():null);
+    }
   });
   /* tsunami: scheduled coastal strikes as the wavefront arrives */
   var tsunamiEvents=[];
@@ -4467,11 +4653,15 @@ function stepAftermath(dt,elapsed){
   a.tsunamiEvents.forEach(function(ev){
     if(ev.done||t<ev.at)return;
     ev.done=true;
-    damageCity(ev.lm.city,ev.sev,0,'flood');
-    if(ev.sev>0.34&&rep.tsunamiCities.indexOf(ev.lm.name)<0)
-      rep.tsunamiCities.push(ev.lm.name);
     var cp=cityWorldPos(ev.lm.city);
     var cn=cp.clone().sub(CENTER).normalize();
+    var aw=cp.clone().sub(a.point);
+    aw.addScaledVector(cn,-aw.dot(cn));
+    if(aw.lengthSq()>1e-6)
+      aw.normalize().applyQuaternion(earthGroup.getWorldQuaternion(_q).invert());
+    damageCity(ev.lm.city,ev.sev,0,'flood',aw.lengthSq()>1e-6?aw:null);
+    if(ev.sev>0.34&&rep.tsunamiCities.indexOf(ev.lm.name)<0)
+      rep.tsunamiCities.push(ev.lm.name);
     for(var wi=0;wi<280*ev.sev+70;wi++){
       fire.spawn(cp.clone().add(randSphere(0.11,_v1)),
         cn.clone().multiplyScalar(0.65+Math.random()*1.15).add(randSphere(0.40,_v2)),
